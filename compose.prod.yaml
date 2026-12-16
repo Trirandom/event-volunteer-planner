@@ -17,8 +17,8 @@
 #   openssl rand -base64 32 > secrets/postgres_password
 #   openssl rand -base64 32 > secrets/db_migrator_password
 #   openssl rand -base64 32 > secrets/db_api_password
-#   openssl rand -out secrets/session_key 32
-#   openssl rand -out secrets/app_key 32
+#   openssl rand -base64 24 > secrets/session_key   # 32 characters, see below
+#   openssl rand -base64 24 > secrets/app_key
 #   printf 'postgres://evp_api:%s@db:5432/evp' "$(cat secrets/db_api_password)" > secrets/database_url
 #   printf 'postgres://evp_migrator:%s@db:5432/evp' "$(cat secrets/db_migrator_password)" > secrets/migration_database_url
 #   : > secrets/sms_credentials            # empty is fine when EVP_SMS_PROVIDER=none
@@ -26,6 +26,11 @@
 # The connection strings are secrets in their own right because a URL embeds its
 # password. Passing one as an environment value would put the database password
 # in `docker inspect` however carefully the password itself was handled.
+#
+# The two keys must be exactly 32 bytes of UTF-8 text once one trailing newline
+# is dropped, or the API refuses to start: 24 random bytes in base64 are 32
+# ASCII characters. Raw `openssl rand -out … 32` output is almost never valid
+# UTF-8 and is refused.
 #
 # `secrets/` is git-ignored. Rotating session_key signs everyone out; rotating
 # app_key requires `evp-cli rotate-app-key` first, because it encrypts values

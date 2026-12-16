@@ -4,7 +4,8 @@
 # The hosted half of the gates in docs/06 §5: the same commands `just check`
 # and `just test` run, plus the supply-chain checks that were "by hand" until
 # now. On every push and pull request it lints and tests; on `main` it then
-# builds, scans and publishes the image of each service whose inputs changed.
+# builds, scans and publishes the image of each service whose inputs changed,
+# and on a pushed tag it publishes every service's image under that tag.
 #
 # Third-party actions are pinned by commit, not tag, for the same reason base
 # images are pinned by digest (docs/12 §8): a tag can be moved under us, and
@@ -16,16 +17,18 @@ name: CI
 on:
   push:
     branches: ['**']
+    tags: ['**']
   pull_request:
   workflow_dispatch:
 
 # Superseded runs on a branch are cancelled — but never on `main`. Image
 # publishing diffs each push against the one before it, so a cancelled `main`
 # run would leave the services that push changed unpublished, and the next run
-# would not notice.
+# would not notice. Nor on a tag: a cancelled release run leaves the tag
+# naming images that were never pushed.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
@@ -206,8 +209,10 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    # A tag is a release: `EVP_VERSION=<tag>` must pull all three services, so
+    # every image is built whatever changed since the previous commit.
     outputs:
-      images: ${{ github.event_name == 'workflow_dispatch' && '["api","migrate","web"]' || steps.filter.outputs.changes }}
+      images: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && '["api","migrate","web"]' || steps.filter.outputs.changes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,7 +223,7 @@ jobs:
       # rebuilds it.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
         with:
           filters: |
             api: &rust
@@ -247,12 +252,12 @@ jobs:
     name: Image · ${{ matrix.image }}
     needs: [changes, rust-lint, rust-test, web, secrets, cargo-deny, npm-audit]
     # Built and scanned for pull requests too, so a broken Dockerfile is found
-    # before it merges; pushed only from `main`. Other branch pushes skip it —
-    # their pull request builds the same thing.
+    # before it merges; pushed only from `main` and from tags. Other branch
+    # pushes skip it — their pull request builds the same thing.
     if: >-
       needs.changes.outputs.images != '[]' && (github.event_name ==
       'pull_request' || github.event_name == 'workflow_dispatch' ||
-      github.ref == 'refs/heads/main')
+      github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -264,7 +269,11 @@ jobs:
       matrix:
         image: ${{ fromJSON(needs.changes.outputs.images) }}
     env:
-      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      PUBLISH: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
+      # The layer cache and the moving `main` tag come from `main` only: a
+      # cache saved on a tag ref can be read by that tag alone, so it would
+      # only evict main's.
+      ON_MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
       DOCKERFILE: ${{ matrix.image == 'web' && 'docker/web/Dockerfile' || 'docker/api/Dockerfile' }}
       # Explicit for the same reason compose.yaml is: docker/api/Dockerfile's
       # last stage is `migrate`, so no target would build the API from it.
@@ -286,12 +295,14 @@ jobs:
         id: meta
         with:
           images: ${{ env.IMAGE }}
-          # `sha-<short>` is immutable and is what EVP_VERSION should name;
-          # `main` moves with the branch. No `latest`: a deployment should say
-          # which build it runs.
+          # `sha-<short>` is immutable; a pushed tag adds the tag's own name,
+          # which is what EVP_VERSION should name for a release; `main` moves
+          # with the branch. No `latest`: a deployment should say which build
+          # it runs.
           tags: |
             type=sha,prefix=sha-
-            type=raw,value=main,enable=${{ env.PUBLISH }}
+            type=ref,event=tag
+            type=raw,value=main,enable=${{ env.ON_MAIN }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # Build into the local daemon first, so the scan below sees the image
       # before any registry does.
@@ -307,7 +318,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           load: true
           cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}
-          cache-to: ${{ env.PUBLISH == 'true' && format('type=gha,scope={0},mode=max', env.CACHE_SCOPE) || '' }}
+          cache-to: ${{ env.ON_MAIN == 'true' && format('type=gha,scope={0},mode=max', env.CACHE_SCOPE) || '' }}
       # Report-only for now. Both bases carry a critical with an upstream fix
       # that no published base image contains yet (2026-10-13: libssl3 in
       # distroless/cc-debian12, Go stdlib and x/net in caddy:2-alpine), so

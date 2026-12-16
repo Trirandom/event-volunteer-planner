@@ -365,8 +365,10 @@ On `main`, once every check has passed, `ci.yml` builds the image of each
 service whose inputs changed since the previous push — `api`, `migrate`,
 `web` — scans it, and pushes it to
 `ghcr.io/trirandom/event-volunteer-planner/<service>` tagged `sha-<commit>`
-(what `EVP_VERSION` names) and `main`. Pull requests build and scan the same
-images without pushing them.
+and `main`. Pushing a git tag builds, scans and pushes all three images
+tagged with the tag's name (what `EVP_VERSION` names for a release) and
+`sha-<commit>`. Pull requests build and scan the same images without pushing
+them.
 
 | Job | Stage | Status | |
 | --- | --- | --- | --- |
@@ -378,7 +380,7 @@ images without pushing them.
 | `rust-test` | test | runs — Postgres via `docker compose up db`, so the roles in `docker/db/init/` exist | with a `postgres:17` service |
 | `web-test` | test | runs — `web` | vitest |
 | `e2e` | test | planned | Playwright against a Compose stack |
-| `build-api` / `build-web` | build | runs — `image`, per changed service; pushed from `main` only | Buildx with layer cache, pushed to `ghcr.io` |
+| `build-api` / `build-web` | build | runs — `image`, per changed service; pushed from `main`, and every service from a tag | Buildx with layer cache, pushed to `ghcr.io` |
 | `oidc-test` | test | planned | with a `dex` service, so the login path is covered without Google |
 | `mutants` | test | planned | `cargo-mutants` on `evp-domain`, `evp-intake` and the authz extractors; zero survivors required ([13 §9](13-testing-and-tdd.md#9-mutation-testing-the-efficacy-gate)) |
 | `coverage` | test | planned | `cargo-llvm-cov`, ratcheted against the base branch — may not decrease |
